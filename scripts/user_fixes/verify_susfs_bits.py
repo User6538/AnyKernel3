@@ -8,8 +8,11 @@ SUSFS 把自己的私有标志塞进内核既有字段的空闲位/值，这些�
     ND_STATE_LOOKUP_LAST / ND_STATE_OPEN_LAST -> nd->state；ND_FLAGS_LOOKUP_LAST -> nd->flags
     STATX_SUS_KSTAT -> statx 的 request_mark
 
-上游会继续占用这些空间（如 6.12 起 AS_ 的 1~31 段被 folio order 等占满），厂商内核也可能
-占用同一位。应用补丁前对「本次真正要构建的内核树」做一次实际扫描：解析目标内核头文件里这些
+上游会继续占用这些空间（如 6.12/6.18 的 mapping->flags 0~25 位被 AS_* 标志与
+folio order 位段用掉），厂商内核也可能占用同一位。注意两个字段的语义不同：
+mapping / thread_info 存的是**位号**（33 表示第 33 位，交给 set_bit），
+nd->state / nd->flags / statx 存的是**位掩码**。
+应用补丁前对「本次真正要构建的内核树」做一次实际扫描：解析目标内核头文件里这些
 字段已定义的位/值，并全树收集写在字段上的字面量位，再与 SUSFS 选取的位逐一比对。
 
 冲突 -> ::error:: 退出 1（中断构建）；无法判定 -> ::warning:: 但继续。
@@ -121,6 +124,23 @@ def resolve(expr, table):
         return None
 
 
+def bits_of_mask(mask):
+    """把位掩码拆成位号集合。"""
+    return {i for i in range(64) if (mask >> i) & 1}
+
+
+def norm_bits(val):
+    """把字段里的一个取值统一成「位号集合」。
+
+    mapping / thread_info 这两个字段存的是位号（enum / #define 33 后交给
+    set_bit()），33 表示第 33 位而不是 1<<33；只有 >=64 的值才可能是掩码
+    （例如 AS_FOLIO_ORDER_*_MASK），此时按掩码展开。
+    """
+    if 0 <= val < 64:
+        return {val}
+    return bits_of_mask(val)
+
+
 def collect(kroot, rel_path, prefix, table):
     path = os.path.join(kroot, rel_path)
     if not os.path.isfile(path):
@@ -214,14 +234,33 @@ def main():
             for rel in files:
                 if collect(kroot, rel, prefix, table):
                     present = True
+        # SUSFS 补丁会把自己的 TIF_PROC_* / AS_FLAGS_* 一并写进目标头文件，
+        # 那些是「待校验对象」本身，不能算作内核已有占用，否则永远自比自冲突。
+        for _name in list(table):
+            if _name in susfs_defs:
+                table.pop(_name)
         values = dict(table)
+        # mapping 字段里的 folio order 不是单个标志位，而是一段连续位（位段），
+        # 必须按「起始位号 + 宽度」展开，否则会出现漏报（只比 MIN/MAX 两个数）。
+        # 6.12/6.18：AS_FOLIO_ORDER_BITS=5, MIN=16, MAX=21，实际占用 16..25。
+        # 老版本若用 OFFSET/MAX 描述单段，则走下面的兜底分支。
+        extra_bits = set()
         if key == "mapping":
+            # 6.12 起 folio order 是两个位段：MIN 起 BITS 位、MAX 起 BITS 位
+            # （MIN=16, MAX=21, BITS=5 -> 实际占用 16..25）。老版本用
+            # OFFSET/MAX 描述单段，保留作兜底。MIN/MAX 是位号，不能当 order 值。
             mn = table.get("AS_FOLIO_ORDER_MIN")
             mx = table.get("AS_FOLIO_ORDER_MAX")
-            if mn is not None and mx is not None and 0 <= mn <= mx < 512:
-                for b in range(mn, mx + 1):
-                    values["AS_FOLIO_ORDER_RANGE@%d" % b] = b
-        occ[key] = {"kind": kind, "values": values, "present": present}
+            nb = table.get("AS_FOLIO_ORDER_BITS")
+            off = table.get("AS_FOLIO_ORDER_OFFSET")
+            if mn is not None and mx is not None and 0 <= mn < 64 and 0 <= mx < 64:
+                width = int(nb) if nb else 5
+                extra_bits = set(range(int(mn), min(63, int(mx) + width - 1) + 1))
+            elif off is not None and mx is not None and 0 <= off < 48 and 0 <= mx < 64:
+                nbits = max(1, int(mx).bit_length())
+                extra_bits = set(range(int(off), int(off) + nbits))
+        occ[key] = {"kind": kind, "values": values, "present": present,
+                    "extra_bits": extra_bits}
 
     for key, lit in scan_literals(kroot).items():
         for val, where in lit.items():
@@ -240,7 +279,7 @@ def main():
         val = susfs_defs[macro]
         info = occ[field]
         values = info["values"]
-        if not info["present"] or not values:
+        if not info["present"] or (not values and not info["extra_bits"]):
             rows.append((macro, str(val), "未知", "无法判定"))
             warns.append(
                 "未能从目标内核解析 %s 字段（%s），%s=%s 未被校验"
@@ -248,12 +287,28 @@ def main():
             )
             continue
         hit = None
-        for oname, oval in sorted(values.items()):
-            if info["kind"] in ("bits", "value_eq"):
-                if val == oval:
-                    hit = (oname, oval)
-                    break
+        if info["kind"] == "bits":
+            # 位语义统一成「位号集合」再求交：SUSFS 的 AS_FLAGS_* 与内核侧
+            # AS_*/TIF_* 都是位号（enum / #define 33 交给 set_bit），不是位掩码，
+            # 直接按数值比较或按掩码展开都会判错。只有 *_MASK 宏和 >=64 的值
+            # 才按掩码展开；folio order 是位段，由 extra_bits 补齐。
+            if field == "mapping":
+                sus_bits = norm_bits(val)
+                occ_bits = set()
+                for oname, oval in values.items():
+                    if oname.endswith("_MASK"):
+                        continue
+                    occ_bits |= norm_bits(oval)
             else:
+                sus_bits = {val}
+                occ_bits = set(values.values())
+            occ_bits |= info["extra_bits"]
+            inter = sus_bits & occ_bits
+            if inter:
+                b = min(inter)
+                hit = ("bit%d" % b, b)
+        else:
+            for oname, oval in sorted(values.items()):
                 if val == oval or (val and (val & oval) == val):
                     hit = (oname, oval)
                     break
@@ -264,7 +319,8 @@ def main():
                 % (macro, val, hit[0], hit[1], field)
             )
         else:
-            rows.append((macro, str(val), "已占用 %d 项，均不相交" % len(values), "空闲"))
+            n_occ = len(values) + len(info["extra_bits"])
+            rows.append((macro, str(val), "已占用 %d 项，均不相交" % n_occ, "空闲"))
 
     print("--- SUSFS 私有位占用校验（目标内核目录：%s）---" % kroot)
     for macro, val, used, verdict in rows:

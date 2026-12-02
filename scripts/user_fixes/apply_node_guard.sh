@@ -27,7 +27,7 @@ source "$SCRIPT_DIR/step_guard.sh"
 cd "$TREE" || user_step_fail "slab node 校验" "无法进入 $TREE"
 
 PATCH="$PATCH_ROOT/prio_patch/slab_node_guard.patch"
-[ -f "$PATCH" ] || user_step_fail "slab node 校验" "未找到补丁文件 prio_patch/slab_node_guard.patch"
+INJECT="$PATCH_ROOT/prio_patch/inject_node_guard.py"
 
 # 幂等：已含改动则跳过
 if grep -q "ZCACHE_NODE_GUARD" mm/slub.c 2>/dev/null; then
@@ -35,20 +35,32 @@ if grep -q "ZCACHE_NODE_GUARD" mm/slub.c 2>/dev/null; then
   exit 0
 fi
 
-if git apply --check -p1 "$PATCH" >/dev/null 2>&1; then
-  git apply -p1 "$PATCH"
-elif patch -p1 --forward --batch < "$PATCH" >/dev/null 2>&1; then
-  echo "已通过 patch 应用"
+# 首选版本无关注入器：锚在 ___slab_alloc 的第一条语句 stat(s, ALLOC_SLOWPATH)
+# 之前（局部变量声明之后），5.10-6.18 全部适用，且覆盖 bulk 等直接调用点。
+# 固定补丁只作为兜底：它只能匹配 __slab_alloc 包装函数，形态随版本变化，
+# 且批量分配路径不经过包装函数。
+if [ -f "$INJECT" ]; then
+  if python3 "$INJECT"; then
+    echo "已通过版本无关注入器应用（___slab_alloc）"
+  else
+    echo "版本无关注入器失败，回退到固定补丁..."
+    if [ -f "$PATCH" ] && { git apply --check -p1 "$PATCH" >/dev/null 2>&1 && git apply -p1 "$PATCH"; }; then
+      echo "已通过固定补丁应用（__slab_alloc 包装，兜底）"
+    elif [ -f "$PATCH" ] && patch -p1 --forward --batch < "$PATCH" >/dev/null 2>&1; then
+      echo "已通过 patch 应用（__slab_alloc 包装，兜底）"
+    else
+      user_step_fail "slab node 校验" "注入器与固定补丁均失败：未找到 ___slab_alloc 锚点，也未匹配 __slab_alloc"
+    fi
+  fi
 else
-  # 固定补丁未匹配当前内核版本（函数签名 / 行号差异），回退到版本无关注入器：
-  # 用 ___slab_alloc（三下划线慢路径核心函数，5.10-6.12 所有版本共用此名）
-  # 作为锚点，在函数体开头注入 node 校验。
-  echo "固定补丁未匹配当前内核版本，回退到版本无关注入（___slab_alloc 锚点）..."
-  INJECT="$PATCH_ROOT/prio_patch/inject_node_guard.py"
-  [ -f "$INJECT" ] \
-    || user_step_fail "slab node 校验" "未找到版本无关注入器 prio_patch/inject_node_guard.py"
-  python3 "$INJECT" \
-    || user_step_fail "slab node 校验" "版本无关注入也失败：未找到 ___slab_alloc 或注入异常"
+  [ -f "$PATCH" ] || user_step_fail "slab node 校验" "未找到注入器或补丁文件（prio_patch/）"
+  if git apply --check -p1 "$PATCH" >/dev/null 2>&1; then
+    git apply -p1 "$PATCH"
+  elif patch -p1 --forward --batch < "$PATCH" >/dev/null 2>&1; then
+    echo "已通过 patch 应用（__slab_alloc 包装，兜底）"
+  else
+    user_step_fail "slab node 校验" "固定补丁未匹配当前内核版本，且缺少版本无关注入器"
+  fi
 fi
 
 grep -q "ZCACHE_NODE_GUARD" mm/slub.c \
