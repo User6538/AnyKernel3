@@ -324,3 +324,5 @@ jobs:
       artifact_upload_mode: ${{ inputs.artifact_upload_mode }}
       version: ${{ inputs.version || '' }}
       build_time: ${{ inputs.build_time || '' }}
+      cancel_swap: ${{ inputs.cancel_swap }}
+      disable_verity: ${{ inputs.disable_verity }}
