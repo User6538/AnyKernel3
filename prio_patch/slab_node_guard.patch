@@ -15,7 +15,7 @@ index b813dea..f7a72bf 100644
 +	 * 这里把非法 node 收敛为 NUMA_NO_NODE（由 slab 走本地节点），合法调用方
 +	 * 行为不变，该越界也就无法再从任何入口（sysfs / ioctl / 其它）发生。
 +	 */
-+	if (unlikely(node < NUMA_NO_NODE || node >= nr_node_ids))
++	if (unlikely(node < NUMA_NO_NODE || node >= (int)nr_node_ids))
 +		node = NUMA_NO_NODE;
 +
  #ifdef CONFIG_PREEMPT_COUNT
