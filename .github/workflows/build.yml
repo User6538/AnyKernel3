@@ -69,6 +69,24 @@ on:
         required: true
         type: boolean
         default: true
+      # 【自建】关闭 swap：内核侧让 swapon 恒失败，厂商 swapon_all 一并失效
+      cancel_swap:
+        description: "关闭 swap（内核侧拒绝所有 swapon，厂商 swapon_all 失效）"
+        required: false
+        type: boolean
+        default: false
+      # 【自建】关闭 dm-verity：短路 verity_verify_io + verity_handle_err
+      disable_verity:
+        description: "关闭 dm-verity 校验（短路 verity_verify_io + verity_handle_err，dm 设备仍创建但校验恒过）"
+        required: false
+        type: boolean
+        default: false
+      # 【自建】功能不兼容或资源缺失时自动跳过该功能，而不是中断整个构建
+      skip_incompatible:
+        description: "功能不兼容或无法使用时自动跳过该功能（不中断构建）"
+        required: false
+        type: boolean
+        default: false
       use_bbg:
         required: true
         type: boolean
@@ -78,9 +96,9 @@ on:
         type: boolean
         default: false
       use_kpm:
-        required: true
-        type: boolean
-        default: false
+        required: false
+        type: string
+        default: "disabled (关闭)"
       use_rekernel:
         required: false
         type: boolean
@@ -129,6 +147,8 @@ jobs:
       CCACHE_COMPILERCHECK: "%compiler% -dumpmachine; %compiler% -dumpversion"
       CCACHE_NOHASHDIR: "true"
       CCACHE_HARDLINK: "true"
+      # 自建功能步骤的统一跳过开关（scripts/user_fixes/step_guard.sh 读取）
+      SKIP_INCOMPATIBLE: ${{ inputs.skip_incompatible }}
 
     steps:
       - name: 构建信息摘要
@@ -145,9 +165,12 @@ jobs:
           echo "构建时间      : ${{ inputs.build_time }}"
           echo "SUSFS 状态    : ${{ inputs.enable_susfs }}"
           echo "ZRAM 压缩     : ${{ inputs.use_zram }}"
+          echo "关闭 swap     : ${{ inputs.cancel_swap }}"
+          echo "关闭 dm-verity: ${{ inputs.disable_verity }}"
+          echo "兼容跳过      : ${{ inputs.skip_incompatible }}"
           echo "BBG 补丁      : ${{ inputs.use_bbg }}"
           echo "网络增强      : ${{ inputs.use_net_enhance }}"
-          echo "KPM 功能      : ${{ inputs.use_kpm && '开启' || '关闭' }}"
+          echo "KPM 功能      : ${{ inputs.use_kpm }}"
           echo "NoMount 元模块: ${{ inputs.use_nomount && '开启' || '关闭' }}"
           echo "Re-Kernel     : ${{ inputs.use_rekernel }}"
           echo "CVE-2026-43499: ${{ inputs.cve_2026_43499_patch }}"
@@ -516,6 +539,8 @@ jobs:
                 echo "SukiSU-Nova 内核版本由上游按 main 提交数计算（$((30000 + $(git -C KernelSU rev-list --count "$KSU_COMMIT") + 996))），与管理器 $KSU_COMMIT 一致"
               fi
               bash "$GITHUB_WORKSPACE/scripts/ksu_post_setup.sh" KernelSU sukisu
+              # 【自建】去掉上游写入的 @ 品牌/分支后缀（逻辑在独立脚本里）
+              bash "$GITHUB_WORKSPACE/scripts/user_fixes/version_no_brand.sh" KernelSU sukisu
               ;;
             "BakaSU")
               echo "添加 BakaSU..."
@@ -535,6 +560,8 @@ jobs:
                 echo "KernelSU 已检出到官方上传构建提交 $KSU_COMMIT (KSU 版本 $((30700 + $(git -C KernelSU rev-list --count HEAD))))"
               fi
               bash "$GITHUB_WORKSPACE/scripts/ksu_post_setup.sh" KernelSU bakasu
+              # 【自建】去掉上游写入的 @ 品牌/分支后缀（逻辑在独立脚本里）
+              bash "$GITHUB_WORKSPACE/scripts/user_fixes/version_no_brand.sh" KernelSU bakasu
               ;;
             "FinaSU")
               echo "添加 ${{ inputs.ksu_variant }}..."
@@ -618,6 +645,8 @@ jobs:
               # （CI 检出的是 detached 提交，abbrev-ref 显示 @HEAD）；
               # 必须在上方证书注入（awk 重写 Kbuild）之后调用
               bash "$GITHUB_WORKSPACE/scripts/ksu_post_setup.sh" KernelSU finasu
+              # 【自建】去掉上游写入的 @ 品牌/分支后缀（逻辑在独立脚本里）
+              bash "$GITHUB_WORKSPACE/scripts/user_fixes/version_no_brand.sh" KernelSU finasu
               ;;
             *)
               echo "未知变体: ${{ inputs.ksu_variant }}" >&2
@@ -748,6 +777,17 @@ jobs:
         working-directory: ${{ env.KERNEL_ROOT }}
         run: bash "$GITHUB_WORKSPACE/scripts/sukisu_seccomp_filter/apply.sh" KernelSU
 
+      # 【自建】SUSFS 把私有标志塞进内核既有字段的空闲位，上游会继续占用这些空间、
+      # 厂商内核也可能占用同一位。应用补丁前先对「本次真正要构建的内核树」做一次
+      # 实际扫描，把「假定空闲」变成构建期可验证：冲突直接中断，无法判定只告警。
+      # 只做校验，不修改任何 SUSFS 特性开关。
+      - name: 校验 SUSFS 私有位是否与目标内核冲突
+        if: inputs.enable_susfs
+        working-directory: ${{ env.KERNEL_ROOT }}
+        env:
+          SUSFS4KSU: ${{ env.SUSFS4KSU }}
+        run: bash "$GITHUB_WORKSPACE/scripts/user_fixes/verify_susfs_bits.sh"
+
       - name: 应用 SUSFS 补丁
         if: inputs.enable_susfs
         working-directory: ${{ env.KERNEL_ROOT }}
@@ -758,7 +798,22 @@ jobs:
           OS_PATCH_LEVEL: ${{ inputs.os_patch_level }}
           SUB_LEVEL: ${{ inputs.sub_level }}
         run: bash "$GITHUB_WORKSPACE/scripts/susfs_fixes/apply.sh"
-          
+
+      # 【自建】SUSFS 主补丁之后的自建修补：稳定 SELinux access 序列（seqno）。
+      # 完全幂等——上游未提供该 helper 或已自行处理时不做任何改动。
+      - name: SUSFS 后处理（SELinux access 序列）
+        if: inputs.enable_susfs
+        working-directory: ${{ env.KERNEL_ROOT }}
+        run: bash "$GITHUB_WORKSPACE/scripts/user_fixes/post_susfs_fixes.sh" "${{ env.KERNEL_ROOT }}/common"
+
+      # 【自建】BakaSU 原生 SUSFS 集成校验。上游 apply.sh 只校验 FinaSU，
+      # BakaSU 缺失关键符号时会在 vmlinux 链接阶段才报 undefined symbol，
+      # 这里提前用形态无关的符号检查给出可读错误。
+      - name: 校验 BakaSU 原生 SUSFS 集成
+        if: inputs.enable_susfs && inputs.ksu_variant == 'BakaSU'
+        working-directory: ${{ env.KERNEL_ROOT }}
+        run: bash "$GITHUB_WORKSPACE/scripts/user_fixes/verify_bakasu_susfs.sh" "${{ env.KERNEL_ROOT }}"
+
       - name: 克隆 Droidspaces 补丁仓库
         if: inputs.droidspaces != 'off'
         run: |
@@ -1303,6 +1358,28 @@ jobs:
             fi
           fi
 
+      # ==================== 以下为自建功能步骤 ====================
+      # 逻辑都在 scripts/user_fixes/ 下，YAML 里只留一行调用：
+      # 上游改动本文件时，这些步骤不会和上游的步骤措辞产生冲突。
+
+      # 厂商树外 zcache 模块在启动早期把越界 node 沿 prio_store → alloc_io_context
+      # 传进 slab 慢路径，越界索引 s->node[node] 触发 UBSAN array index out of bounds；
+      # CONFIG_UBSAN_TRAP=y 时直接整机 panic 重启。在 slab 慢路径入口把非法 node
+      # 收敛为 NUMA_NO_NODE，覆盖 sysfs / ioctl 等所有入口（根治层）。
+      - name: 校验 slab 分配 node（规避厂商模块越界重启）
+        working-directory: ${{ env.KERNEL_ROOT }}
+        run: bash "$GITHUB_WORKSPACE/scripts/user_fixes/apply_node_guard.sh" "${{ env.KERNEL_ROOT }}/common"
+
+      - name: 关闭 swap（内核侧拒绝所有 swapon）
+        if: inputs.cancel_swap
+        working-directory: ${{ env.KERNEL_ROOT }}
+        run: bash "$GITHUB_WORKSPACE/scripts/user_fixes/apply_swap_off.sh" "${{ env.KERNEL_ROOT }}/common"
+
+      - name: 关闭 dm-verity 校验（短路 verity_verify_io + verity_handle_err）
+        if: inputs.disable_verity
+        working-directory: ${{ env.KERNEL_ROOT }}
+        run: bash "$GITHUB_WORKSPACE/scripts/user_fixes/apply_verity_off.sh" "${{ env.KERNEL_ROOT }}/common"
+
       - name: 添加 BBG 基带保护补丁
         if: inputs.use_bbg
         working-directory: ${{ env.KERNEL_ROOT }}
@@ -1624,14 +1701,13 @@ jobs:
             fi
           fi
 
-          # BakaSU 上游改名后 Kconfig 默认值去掉了 @%REPO_NAME%，显式加回模板，
-          # 配合 ksu_post_setup.sh 的 REPO_NAME := LingLuo 改写，管理器才能显示 @LingLuo 后缀
-          if [ "${{ inputs.ksu_variant }}" == "BakaSU" ] && [ "${{ inputs.ksu_mode }}" != "禁用KSU" ]; then
-            echo 'CONFIG_KSU_FULL_NAME_FORMAT="%TAG_NAME%-%COMMIT_SHA%@%REPO_NAME%"' >> "$DEFCONFIG"
-          fi
+          # 【自建】不再给 BakaSU 追加 @%REPO_NAME%：保持上游 Kconfig 默认的
+          # %TAG_NAME%-%COMMIT_SHA% 格式，内核完整版本不再带 @ 后缀。
 
           if [ "${{ inputs.ksu_variant }}" == "SukiSU-Nova" ] || [ "${{ inputs.ksu_variant }}" == "BakaSU" ]; then
-            if [ "${{ inputs.use_kpm }}" == "true" ]; then
+            # use_kpm 为三态选项：disabled(关闭) / enabled(开启) / patched(开启并修补)。
+            # enabled 与 patched 都需要 CONFIG_KPM=y，区别只在编译后是否再做 Image 修补。
+            if [[ "${{ inputs.use_kpm }}" == enabled* ]] || [[ "${{ inputs.use_kpm }}" == patched* ]]; then
               if grep -RqsE '^[[:space:]]*config[[:space:]]+KPM([[:space:]]|$)' common KernelSU 2>/dev/null; then
                 echo "CONFIG_KPM=y" >> "$DEFCONFIG"
               else
@@ -1643,7 +1719,7 @@ jobs:
               echo "# CONFIG_KPM is not set" >> "$DEFCONFIG"
             fi
           elif [ "${{ inputs.ksu_variant }}" == "FinaSU" ]; then
-            if [ "${{ inputs.use_kpm }}" == "true" ]; then
+            if [[ "${{ inputs.use_kpm }}" == enabled* ]] || [[ "${{ inputs.use_kpm }}" == patched* ]]; then
               echo "::warning title=KPM 不适用::FinaSU 不支持 KPM，已忽略该选项继续构建"
               if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
                 echo "" >> "$GITHUB_STEP_SUMMARY"
@@ -1916,6 +1992,21 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
           compression-level: 9
+
+      # 【自建】use_kpm=disabled/enabled/patched：前两档只决定 CONFIG_KPM，
+      # patched 额外在编译完成后用 kptools 把 kpimg 打进 Image。修补必须发生在
+      # 「准备 Boot 镜像」之前，否则打出来的 boot.img 仍是未修补产物。
+      - name: 应用 KPM 补丁（构建期修补 Image）
+        if: startsWith(inputs.use_kpm, 'patched') && (inputs.ksu_variant == 'SukiSU-Nova' || inputs.ksu_variant == 'BakaSU')
+        working-directory: ${{ env.KERNEL_ROOT }}
+        run: |
+          if [ "${{ inputs.android_version }}" == "android12" ] || [ "${{ inputs.android_version }}" == "android13" ]; then
+            TARGET_PATH="$KERNEL_ROOT/out/${{ inputs.android_version }}-${{ inputs.kernel_version }}/dist"
+          else
+            TARGET_PATH="$KERNEL_ROOT/bazel-bin/common/kernel_aarch64"
+          fi
+          echo "KPM 补丁目标目录: $TARGET_PATH"
+          bash "$GITHUB_WORKSPACE/scripts/user_fixes/patch_kpm_image.sh" "$TARGET_PATH"
 
       - name: 准备 Boot 镜像
         run: |
