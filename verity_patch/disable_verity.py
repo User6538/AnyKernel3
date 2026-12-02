@@ -263,6 +263,55 @@ def insert_pragma(src):
     return src, "inserted"
 
 
+def orphan_symbols(src):
+    """列出 #if 0 之后在本编译单元里失去全部引用的 static 符号。
+
+    返回 [(name, is_inline)]。is_inline 为 True 的是 static inline 函数，
+    编译器本来就不对它们告警，只作提示。
+
+    这一步是给构建日志看的：上次 android15-6.6 就是因为一个只被
+    verity_verify_io 调用的静态函数变成孤儿，才在编译 600 秒后炸掉，
+    而打补丁那一刻没有任何提示。现在把「有谁在依赖 pragma」打出来。
+    """
+    live = strip_comments(strip_if0(src))
+    out = []
+    seen = set()
+    for m in re.finditer(r"(?m)^static\b[^\n]*", src):
+        line = m.group(0)
+        if line.rstrip().endswith(";"):
+            continue  # 原型声明
+        nm = re.search(r"([A-Za-z_]\w*)\s*(?:\(|\[|=)", line)
+        if not nm:
+            continue
+        name = nm.group(1)
+        if name in seen:
+            continue
+        seen.add(name)
+        if live.count(name) == 1:
+            out.append((name, bool(re.match(r"static\s+inline\b", line))))
+    return out
+
+
+def orphan_report(src):
+    """打印孤儿符号清单，并确认 pragma 在它们之前。返回 True 表示可以写文件。"""
+    orphans = orphan_symbols(src)
+    if not orphans:
+        return True
+    print("  以下符号因函数体被 #if 0 而失去引用，由文件头 pragma 放行：")
+    for name, is_inline in orphans:
+        print("    - %s%s" % (name, "（static inline，本不告警）" if is_inline else ""))
+    pos = src.find(PRAGMA_MARK)
+    for name, is_inline in orphans:
+        if is_inline:
+            continue
+        at = src.find(name)
+        if 0 <= at < pos:
+            print("ERROR: pragma 位于孤立符号 %s 之后，放行不会生效" % name,
+                  file=sys.stderr)
+            return False
+    return True
+
+
 def verify_pragma(src):
     """pragma 必须存在，且位于所有目标函数定义之前。"""
     pos = src.find(PRAGMA_MARK)
@@ -366,6 +415,8 @@ def main():
         if err:
             print("ERROR: verify pragma failed: %s" % err, file=sys.stderr)
             return 1
+        if not orphan_report(src):
+            return 1
         with open(verity_path, "w", encoding="utf-8",
                   errors="surrogateescape", newline="\n") as f:
             f.write(src)
@@ -402,6 +453,9 @@ def main():
     err = verify_pragma(src)
     if err:
         print("ERROR: verify pragma failed: %s" % err, file=sys.stderr)
+        return 1
+
+    if not orphan_report(src):
         return 1
 
     with open(verity_path, "w", encoding="utf-8",
