@@ -14,6 +14,13 @@
 # 变量全部未使用触发 -Wunused-*；GKI/kleaf 默认 WERROR，两者都会让
 # dm-verity-target.c 编译失败。#if 0 在预处理阶段就把函数体丢掉。
 #
+# 另外，#if 0 会让「只被校验路径调用的静态辅助函数」变成未使用。GKI 6.6 实测：
+#   dm-verity-target.c:543:12: error: unused function
+#       'verity_verify_pending_blocks' [-Werror,-Wunused-function]
+# 该函数上游 5.10-6.18 都没有，是 Android GKI 专有代码，所以只按上游源码验证
+# 发现不了。注入器会在文件头部加一段 pragma，仅在本编译单元放行
+# -Wunused-function / -Wunused-variable / -Wunused-const-variable。
+#
 # dm-verity 模块正常加载，first-stage init 正常创建 dm 设备，但校验永远返回成功，
 # 修改过的分区照常挂载。不影响 fs-verity（文件级校验，独立链路）。
 #
@@ -50,9 +57,11 @@ echo "目标文件: $VERITY_C"
 INJECTOR="$PATCH_ROOT/verity_patch/disable_verity.py"
 [ -f "$INJECTOR" ] || user_step_fail "关闭 dm-verity" "未找到 verity_patch/disable_verity.py"
 
-# 幂等：已含标记则跳过
-if grep -q "dm-verity enforcement disabled" "$VERITY_C"; then
-  echo "$VERITY_C 已含 dm-verity 关闭改动，跳过"
+# 幂等：只有「#if 0」和「unused 放行 pragma」都在才算完成。
+# 早期版本只打 #if 0，遇到这种树仍跑一遍注入器补 pragma（注入器内部幂等）。
+if grep -q "dm-verity enforcement disabled" "$VERITY_C" \
+   && grep -q "allow unused symbols here" "$VERITY_C"; then
+  echo "$VERITY_C 已含 dm-verity 关闭改动（含 unused 放行 pragma），跳过"
   exit 0
 fi
 
@@ -62,6 +71,8 @@ python3 "$INJECTOR" "$VERITY_C" \
 
 grep -q "dm-verity enforcement disabled" "$VERITY_C" \
   || user_step_fail "关闭 dm-verity" "注入后校验失败：标记未写入"
+grep -q "allow unused symbols here" "$VERITY_C" \
+  || user_step_fail "关闭 dm-verity" "注入后校验失败：unused 放行 pragma 未写入（GKI 会因 -Wunused-function 编译失败）"
 
 PATCHED=$(grep -c "dm-verity enforcement disabled" "$VERITY_C" || true)
-echo "dm-verity 校验已短路（${PATCHED} 个函数体 #if 0，dm 设备仍创建但校验恒过）"
+echo "dm-verity 校验已短路（${PATCHED} 个函数体 #if 0 + unused 放行 pragma，dm 设备仍创建但校验恒过）"
