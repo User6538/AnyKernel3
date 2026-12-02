@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# 关闭 dm-verity 校验（短路 verity_verify_io + verity_handle_err）。
+#
+# dm-verity 校验链路：
+#   fstab verify flag → init SetUpDmVerity → AvbHandle::SetUpAvbHashtree
+#   → kernel dm-verity → verity_verify_io → verity_handle_err
+#
+# 在内核源码层面短路两个核心函数：
+#   1. verity_verify_io  → return 0（跳过全部哈希计算，校验恒过）
+#   2. verity_handle_err → return 0（兜底，错误处理返回非致命）
+#
+# dm-verity 模块正常加载，first-stage init 正常创建 dm 设备，但校验永远返回成功，
+# 修改过的分区照常挂载。不影响 fs-verity（文件级校验，独立链路）。
+#
+# 用法：bash scripts/user_fixes/apply_verity_off.sh <kernel_common_dir>
+# 环境：PATCH_ROOT / SKIP_INCOMPATIBLE / GITHUB_ENV / GITHUB_STEP_SUMMARY
+
+set -o pipefail
+
+TREE="${1:-${KERNEL_ROOT:+$KERNEL_ROOT/common}}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PATCH_ROOT="${PATCH_ROOT:-${GITHUB_WORKSPACE:-$(cd "$SCRIPT_DIR/../.." && pwd)}}"
+
+# shellcheck source=step_guard.sh
+source "$SCRIPT_DIR/step_guard.sh"
+
+[ -n "$TREE" ] && [ -d "$TREE" ] || user_step_fail "关闭 dm-verity" "未找到内核源码目录（$TREE）"
+cd "$TREE" || user_step_fail "关闭 dm-verity" "无法进入 $TREE"
+
+# 定位 dm-verity.c（6.x 在 drivers/md/dm-verity.c）
+VERITY_C=""
+for cand in drivers/md/dm-verity.c drivers/md/dm-verity-target.c; do
+  if [ -f "$cand" ]; then VERITY_C="$cand"; break; fi
+done
+if [ -z "$VERITY_C" ]; then
+  VERITY_C=$(find drivers/md -name 'dm-verity*.c' 2>/dev/null | head -1)
+fi
+[ -n "$VERITY_C" ] && [ -f "$VERITY_C" ] \
+  || user_step_fail "关闭 dm-verity" "未找到 drivers/md/dm-verity.c（dm-verity 源码路径异常）"
+echo "目标文件: $VERITY_C"
+
+INJECTOR="$PATCH_ROOT/verity_patch/disable_verity.py"
+[ -f "$INJECTOR" ] || user_step_fail "关闭 dm-verity" "未找到 verity_patch/disable_verity.py"
+
+# 幂等：已含标记则跳过
+if grep -q "dm-verity enforcement disabled" "$VERITY_C"; then
+  echo "$VERITY_C 已含 dm-verity 关闭改动，跳过"
+  exit 0
+fi
+
+python3 "$INJECTOR" "$VERITY_C" \
+  || user_step_fail "关闭 dm-verity" \
+       "dm-verity.c 注入失败（verity_verify_io / verity_handle_err 未找到，源码可能已重构）"
+
+grep -q "dm-verity enforcement disabled" "$VERITY_C" \
+  || user_step_fail "关闭 dm-verity" "注入后校验失败：标记未写入"
+
+PATCHED=$(grep -c "dm-verity enforcement disabled" "$VERITY_C" || true)
+echo "dm-verity 校验已短路（${PATCHED} 个函数 return 0，dm 设备仍创建但校验恒过）"
