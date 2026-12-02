@@ -799,6 +799,16 @@ jobs:
           SUB_LEVEL: ${{ inputs.sub_level }}
         run: bash "$GITHUB_WORKSPACE/scripts/susfs_fixes/apply.sh"
 
+      # 【自建】把 sus_path / sus_kstat / open_redirect / sus_map 的判定从
+      # inode->i_mapping->flags 的私有位移到 SUSFS 自己的身份表。这些位不是
+      # SUSFS 独占的，厂商内核占用或 inode 复用残留会让无关文件被误判为隐藏路径，
+      # 应用打开 /data/app 下的 APK 得到 ENOENT，ActivityThread 拿不到 Resources
+      # 直接崩溃（表现：每次重启崩的应用不同）。上游 apply.sh 不含此修复。
+      - name: SUSFS 共享位解耦（sus_path 等改为私有身份表）
+        if: inputs.enable_susfs
+        working-directory: ${{ env.KERNEL_ROOT }}
+        run: bash "$GITHUB_WORKSPACE/scripts/user_fixes/susfs_id_guard.sh" "${{ env.KERNEL_ROOT }}/common"
+
       # 【自建】SUSFS 主补丁之后的自建修补：稳定 SELinux access 序列（seqno）。
       # 完全幂等——上游未提供该 helper 或已自行处理时不做任何改动。
       - name: SUSFS 后处理（SELinux access 序列）
