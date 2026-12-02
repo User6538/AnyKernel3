@@ -22,6 +22,16 @@ disable_verity.py — disable dm-verity enforcement in the kernel source
   #if 0 把整个函数体交给预处理器丢掉，编译器只看得到 return 0：
   没有混声明、没有未使用变量、也不生成任何校验代码。
 
+  但 #if 0 会带来第三个问题（GKI 6.6 实测踩到）: 只被这两个函数调用的
+  静态辅助函数会变成"已定义但没人用"。例如 android15-6.6 的
+      drivers/md/dm-verity-target.c:543:12: error:
+          unused function 'verity_verify_pending_blocks'
+          [-Werror,-Wunused-function]
+  该函数只存在于 Android GKI（上游 5.10-6.18 都没有），所以只按上游源码
+  验证是发现不了的。对策是在文件头部插入一段 pragma，只在本编译单元内
+  放行 -Wunused-function / -Wunused-variable / -Wunused-const-variable，
+  这样以后内核再多出几个只被校验路径调用的辅助函数也不用逐个改签名。
+
 语义（为什么短路 verify_io 是安全的）:
   数据 bio 在 verity_map 阶段就已经提交给下层设备，下层 IO 完成后
   verity_end_io 才调用 verity_verify_io 做哈希比对；verity_finish_io
@@ -40,15 +50,49 @@ Usage:
 幂等: 对已注入的文件重复运行是 no-op。
 """
 import os
+import re
 import sys
 
 MARKER = "User6538/AnyKernel3 — dm-verity enforcement disabled"
+
+# 文件头 pragma 块的识别标记（与 MARKER 不同，便于区分「旧版只打了 #if 0」）
+PRAGMA_MARK = "User6538/AnyKernel3 — allow unused symbols here"
 
 # 要处理的函数名。每个函数在文件中应该只出现一次定义。
 TARGETS = [
     "verity_verify_io",
     "verity_handle_err",
 ]
+
+# 函数体被 #if 0 掉之后，只被它们引用的静态辅助函数/静态常量会变成未使用。
+# 符号名随内核版本和 GKI 分支变化（GKI 6.6 是 verity_verify_pending_blocks），
+# 逐个加 __maybe_unused 会跟着版本走；这里只在文件作用域放行这几类告警。
+PRAGMA_BLOCK = (
+    "/* " + PRAGMA_MARK + "\n"
+    " *\n"
+    " * verity_verify_io / verity_handle_err 的函数体被 #if 0 掉之后，只被它们\n"
+    " * 调用的静态辅助函数会变成「已定义但没人用」，而 GKI/kleaf 默认 -Werror：\n"
+    " *   error: unused function 'verity_verify_pending_blocks'\n"
+    " *           [-Werror,-Wunused-function]\n"
+    " * 这几个 pragma 只作用于本编译单元，用来放行「被 #if 0 摘掉的校验路径」\n"
+    " * 留下的孤立符号；不改变任何运行时行为。\n"
+    " */\n"
+    "#if defined(__clang__)\n"
+    "# if __has_warning(\"-Wunused-function\")\n"
+    "#  pragma clang diagnostic ignored \"-Wunused-function\"\n"
+    "# endif\n"
+    "# if __has_warning(\"-Wunused-variable\")\n"
+    "#  pragma clang diagnostic ignored \"-Wunused-variable\"\n"
+    "# endif\n"
+    "# if __has_warning(\"-Wunused-const-variable\")\n"
+    "#  pragma clang diagnostic ignored \"-Wunused-const-variable\"\n"
+    "# endif\n"
+    "#elif defined(__GNUC__)\n"
+    "# pragma GCC diagnostic ignored \"-Wunused-function\"\n"
+    "# pragma GCC diagnostic ignored \"-Wunused-variable\"\n"
+    "# pragma GCC diagnostic ignored \"-Wunused-const-variable\"\n"
+    "#endif\n"
+)
 
 
 def read(path):
@@ -193,6 +237,44 @@ def inject(src, func_name):
     return src, "patched"
 
 
+def insert_pragma(src):
+    """在 #include 区之后插入 unused 告警放行块，返回 (src, status)。
+
+    status ∈ {"inserted", "already"}。必须插在所有函数定义之前，否则对被
+    #if 0 摘掉引用的静态辅助函数（定义在被 patch 的函数之前）不生效。
+    """
+    if PRAGMA_MARK in src:
+        return src, "already"
+
+    lines = src.splitlines(keepends=True)
+    last_include = -1
+    # 只看前 200 行：内核源的 #include 区都在头部，避免命中函数体里的
+    # #include <linux/...>（个别文件在函数内 include，极少见）。
+    for i, line in enumerate(lines[:200]):
+        if re.match(r"\s*#\s*include\b", line):
+            last_include = i
+
+    if last_include >= 0:
+        pos = sum(len(l) for l in lines[:last_include + 1])
+        src = src[:pos] + "\n" + PRAGMA_BLOCK + src[pos:]
+    else:
+        # 没有 #include（异常形态）：插到文件最前面，pragma 在任意位置合法
+        src = PRAGMA_BLOCK + "\n" + src
+    return src, "inserted"
+
+
+def verify_pragma(src):
+    """pragma 必须存在，且位于所有目标函数定义之前。"""
+    pos = src.find(PRAGMA_MARK)
+    if pos < 0:
+        return "pragma missing"
+    for func_name in TARGETS:
+        open_brace, _ = find_function_body(src, func_name)
+        if open_brace >= 0 and open_brace < pos:
+            return "pragma after %s definition" % func_name
+    return None
+
+
 def strip_if0(text):
     """极简预处理：丢弃 #if 0 分支（含嵌套的 #if/#else/#endif）。
 
@@ -269,9 +351,26 @@ def main():
 
     src = read(verity_path)
 
-    # 幂等: 已含标记则跳过
-    if MARKER in src:
+    has_patch = MARKER in src
+    has_pragma = PRAGMA_MARK in src
+
+    # 幂等: 两边都已注入才算完成
+    if has_patch and has_pragma:
         print("already patched (%s), skipping" % MARKER)
+        return 0
+
+    # 只打过 #if 0 的旧文件（旧版注入器产物）：补 pragma 后退出
+    if has_patch and not has_pragma:
+        src, _ = insert_pragma(src)
+        err = verify_pragma(src)
+        if err:
+            print("ERROR: verify pragma failed: %s" % err, file=sys.stderr)
+            return 1
+        with open(verity_path, "w", encoding="utf-8",
+                  errors="surrogateescape", newline="\n") as f:
+            f.write(src)
+        print("patched %s: added unused-warning pragma (%s)"
+              % (verity_path, PRAGMA_MARK))
         return 0
 
     patched = 0
@@ -292,19 +391,25 @@ def main():
               file=sys.stderr)
         return 1
 
+    src, _ = insert_pragma(src)
+
     for func_name in TARGETS:
         err = verify(src, func_name)
         if err:
             print("ERROR: verify %s failed: %s" % (func_name, err),
                   file=sys.stderr)
             return 1
+    err = verify_pragma(src)
+    if err:
+        print("ERROR: verify pragma failed: %s" % err, file=sys.stderr)
+        return 1
 
     with open(verity_path, "w", encoding="utf-8",
               errors="surrogateescape", newline="\n") as f:
         f.write(src)
 
-    print("patched %s: %d function(s) wrapped in #if 0 (%s)"
-          % (verity_path, patched, MARKER))
+    print("patched %s: %d function(s) wrapped in #if 0 + unused-warning pragma"
+          % (verity_path, patched))
     return 0
 
 
