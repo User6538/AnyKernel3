@@ -1,0 +1,50 @@
+diff --git a/.github/workflows/get-manager.yml b/.github/workflows/get-manager.yml
+index 6a863b1..32561bb 100644
+--- a/.github/workflows/get-manager.yml
++++ b/.github/workflows/get-manager.yml
+@@ -48,6 +48,16 @@ on:
+         required: false
+         type: boolean
+         default: false
++      cancel_swap:
++        description: "关闭 swap（仅用于构建总结展示）"
++        required: false
++        type: boolean
++        default: false
++      disable_verity:
++        description: "关闭 dm-verity 校验（仅用于构建总结展示）"
++        required: false
++        type: boolean
++        default: false
+       droidspaces:
+         description: "Droidspaces 槽位（off/678/123/345）"
+         required: false
+@@ -925,6 +935,19 @@ jobs:
+             KPM_ROW="✅ 启用"
+           fi
+ 
++          # swap / dm-verity 是「关闭型」开关：true 表示已关闭该功能，
++          # 不能复用 flag()（那会显示成「✅ 启用 关闭 swap」）。
++          if [ "${{ inputs.cancel_swap }}" = "true" ]; then
++            SWAP_ROW="✅ 已关闭"
++          else
++            SWAP_ROW="➖ 保持开启"
++          fi
++          if [ "${{ inputs.disable_verity }}" = "true" ]; then
++            VERITY_ROW="✅ 已关闭"
++          else
++            VERITY_ROW="➖ 保持校验"
++          fi
++
+           VER_ROW="${{ inputs.version }}"
+           [ -n "$VER_ROW" ] || VER_ROW="默认"
+           TIME_ROW="${{ inputs.build_time }}"
+@@ -952,6 +975,8 @@ jobs:
+             echo "| KPM | $KPM_ROW |"
+             echo "| NoMount 元模块 | $(flag "${{ inputs.use_nomount }}") |"
+             echo "| \`CVE-2026-43499\` 修复 | $(flag "${{ inputs.cve_2026_43499_patch }}") |"
++            echo "| 关闭 swap | $SWAP_ROW |"
++            echo "| 关闭 dm-verity | $VERITY_ROW |"
+             echo "| 产物上传模式 | ${{ inputs.artifact_upload_mode }} |"
+             echo "| 自定义内核版本名 | ${VER_ROW} |"
+             echo "| 自定义构建时间 | ${TIME_ROW} |"

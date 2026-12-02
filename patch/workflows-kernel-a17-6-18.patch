@@ -1,0 +1,64 @@
+diff --git a/.github/workflows/kernel-a17-6-18.yml b/.github/workflows/kernel-a17-6-18.yml
+index 6b62c9d..bcc75f8 100644
+--- a/.github/workflows/kernel-a17-6-18.yml
++++ b/.github/workflows/kernel-a17-6-18.yml
+@@ -33,6 +33,21 @@ on:
+         required: false
+         type: string
+         default: ""
++      cancel_swap:
++        description: "关闭 swap（内核侧拒绝所有 swapon，厂商 swapon_all 失效）"
++        required: false
++        type: boolean
++        default: false
++      disable_verity:
++        description: "关闭 dm-verity 校验（短路 verity_verify_io + verity_handle_err，dm 设备仍创建但校验恒过）"
++        required: false
++        type: boolean
++        default: false
++      skip_incompatible:
++        description: "功能不兼容或无法使用时自动跳过该功能（不中断构建）"
++        required: false
++        type: boolean
++        default: false
+       use_kpm:
+         description: "KPM 功能（仅SukiSU-Nova支持，开启未修补）"
+         required: true
+@@ -119,6 +134,21 @@ on:
+         required: true
+         type: boolean
+         default: false
++      cancel_swap:
++        description: "关闭 swap（内核侧拒绝所有 swapon，厂商 swapon_all 失效）"
++        required: false
++        type: boolean
++        default: false
++      disable_verity:
++        description: "关闭 dm-verity 校验（短路 verity_verify_io + verity_handle_err，dm 设备仍创建但校验恒过）"
++        required: false
++        type: boolean
++        default: false
++      skip_incompatible:
++        description: "功能不兼容或无法使用时自动跳过该功能（不中断构建）"
++        required: false
++        type: boolean
++        default: false
+       use_kpm:
+         required: false
+         type: boolean
+@@ -211,6 +241,9 @@ jobs:
+       use_zram: false
+       use_bbg: ${{ inputs.use_bbg }}
+       use_net_enhance: ${{ inputs.use_net_enhance }}
++      cancel_swap: ${{ inputs.cancel_swap }}
++      disable_verity: ${{ inputs.disable_verity }}
++      skip_incompatible: ${{ inputs.skip_incompatible }}
+       use_kpm: ${{ inputs.use_kpm || false }}
+       use_rekernel: ${{ inputs.use_rekernel || false }}
+       use_nomount: ${{ inputs.use_nomount || false }}
+@@ -243,3 +276,5 @@ jobs:
+       artifact_upload_mode: ${{ inputs.artifact_upload_mode }}
+       version: ${{ inputs.version || '' }}
+       build_time: ${{ inputs.build_time || '' }}
++      cancel_swap: ${{ inputs.cancel_swap }}
++      disable_verity: ${{ inputs.disable_verity }}

@@ -1,0 +1,41 @@
+diff --git a/.github/workflows/kernel-custom.yml b/.github/workflows/kernel-custom.yml
+index 1cef6ca..d1e8abf 100644
+--- a/.github/workflows/kernel-custom.yml
++++ b/.github/workflows/kernel-custom.yml
+@@ -321,6 +321,20 @@ on:
+         default: ""
+ 
+       # ==================== 选项配置 ====================
++      boot_patches:
++        description: "启动期补丁（可组合：关闭 swap / 关闭 dm-verity / 兼容跳过）"
++        required: false
++        type: choice
++        default: "不启用"
++        options:
++          - "不启用"
++          - "关闭 swap"
++          - "关闭 dm-verity"
++          - "兼容跳过（功能不兼容时继续）"
++          - "关闭 swap + 关闭 dm-verity"
++          - "关闭 swap + 兼容跳过"
++          - "关闭 dm-verity + 兼容跳过"
++          - "关闭 swap + 关闭 dm-verity + 兼容跳过"
+       use_kpm:
+         description: "KPM 功能（仅SukiSU-Nova支持，开启未修补）"
+         required: false
+@@ -567,6 +581,9 @@ jobs:
+       use_zram: ${{ inputs.use_zram }}
+       use_bbg: ${{ inputs.use_bbg }}
+       use_net_enhance: ${{ inputs.use_net_enhance }}
++      cancel_swap: ${{ contains(inputs.boot_patches, 'swap') }}
++      disable_verity: ${{ contains(inputs.boot_patches, 'dm-verity') }}
++      skip_incompatible: ${{ contains(inputs.boot_patches, '兼容') }}
+       use_kpm: ${{ inputs.use_kpm || false }}
+       use_rekernel: ${{ inputs.use_rekernel || false }}
+       use_nomount: ${{ inputs.use_nomount || false }}
+@@ -598,3 +615,5 @@ jobs:
+       artifact_upload_mode: ${{ inputs.artifact_upload_mode }}
+       version: ${{ inputs.version || '' }}
+       build_time: ${{ inputs.build_time || '' }}
++      cancel_swap: ${{ contains(inputs.boot_patches, 'swap') }}
++      disable_verity: ${{ contains(inputs.boot_patches, 'dm-verity') }}
