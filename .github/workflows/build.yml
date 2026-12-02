@@ -96,9 +96,9 @@ on:
         type: boolean
         default: false
       use_kpm:
-        required: false
-        type: string
-        default: "disabled (关闭)"
+        required: true
+        type: boolean
+        default: false
       use_rekernel:
         required: false
         type: boolean
@@ -170,7 +170,7 @@ jobs:
           echo "兼容跳过      : ${{ inputs.skip_incompatible }}"
           echo "BBG 补丁      : ${{ inputs.use_bbg }}"
           echo "网络增强      : ${{ inputs.use_net_enhance }}"
-          echo "KPM 功能      : ${{ inputs.use_kpm }}"
+          echo "KPM 功能      : ${{ inputs.use_kpm && '开启' || '关闭' }}"
           echo "NoMount 元模块: ${{ inputs.use_nomount && '开启' || '关闭' }}"
           echo "Re-Kernel     : ${{ inputs.use_rekernel }}"
           echo "CVE-2026-43499: ${{ inputs.cve_2026_43499_patch }}"
@@ -1705,9 +1705,7 @@ jobs:
           # %TAG_NAME%-%COMMIT_SHA% 格式，内核完整版本不再带 @ 后缀。
 
           if [ "${{ inputs.ksu_variant }}" == "SukiSU-Nova" ] || [ "${{ inputs.ksu_variant }}" == "BakaSU" ]; then
-            # use_kpm 为三态选项：disabled(关闭) / enabled(开启) / patched(开启并修补)。
-            # enabled 与 patched 都需要 CONFIG_KPM=y，区别只在编译后是否再做 Image 修补。
-            if [[ "${{ inputs.use_kpm }}" == enabled* ]] || [[ "${{ inputs.use_kpm }}" == patched* ]]; then
+            if [ "${{ inputs.use_kpm }}" == "true" ]; then
               if grep -RqsE '^[[:space:]]*config[[:space:]]+KPM([[:space:]]|$)' common KernelSU 2>/dev/null; then
                 echo "CONFIG_KPM=y" >> "$DEFCONFIG"
               else
@@ -1719,7 +1717,7 @@ jobs:
               echo "# CONFIG_KPM is not set" >> "$DEFCONFIG"
             fi
           elif [ "${{ inputs.ksu_variant }}" == "FinaSU" ]; then
-            if [[ "${{ inputs.use_kpm }}" == enabled* ]] || [[ "${{ inputs.use_kpm }}" == patched* ]]; then
+            if [ "${{ inputs.use_kpm }}" == "true" ]; then
               echo "::warning title=KPM 不适用::FinaSU 不支持 KPM，已忽略该选项继续构建"
               if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
                 echo "" >> "$GITHUB_STEP_SUMMARY"
@@ -1992,21 +1990,6 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
           compression-level: 9
-
-      # 【自建】use_kpm=disabled/enabled/patched：前两档只决定 CONFIG_KPM，
-      # patched 额外在编译完成后用 kptools 把 kpimg 打进 Image。修补必须发生在
-      # 「准备 Boot 镜像」之前，否则打出来的 boot.img 仍是未修补产物。
-      - name: 应用 KPM 补丁（构建期修补 Image）
-        if: startsWith(inputs.use_kpm, 'patched') && (inputs.ksu_variant == 'SukiSU-Nova' || inputs.ksu_variant == 'BakaSU')
-        working-directory: ${{ env.KERNEL_ROOT }}
-        run: |
-          if [ "${{ inputs.android_version }}" == "android12" ] || [ "${{ inputs.android_version }}" == "android13" ]; then
-            TARGET_PATH="$KERNEL_ROOT/out/${{ inputs.android_version }}-${{ inputs.kernel_version }}/dist"
-          else
-            TARGET_PATH="$KERNEL_ROOT/bazel-bin/common/kernel_aarch64"
-          fi
-          echo "KPM 补丁目标目录: $TARGET_PATH"
-          bash "$GITHUB_WORKSPACE/scripts/user_fixes/patch_kpm_image.sh" "$TARGET_PATH"
 
       - name: 准备 Boot 镜像
         run: |
