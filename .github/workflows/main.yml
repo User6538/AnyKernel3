@@ -64,6 +64,20 @@ on:
         default: ""
         required: false
       # ==================== 选项配置 ====================
+      boot_patches:
+        description: "启动期补丁（可组合：关闭 swap / 关闭 dm-verity / 兼容跳过）"
+        required: false
+        type: choice
+        default: "不启用"
+        options:
+          - "不启用"
+          - "关闭 swap"
+          - "关闭 dm-verity"
+          - "兼容跳过（功能不兼容时继续）"
+          - "关闭 swap + 关闭 dm-verity"
+          - "关闭 swap + 兼容跳过"
+          - "关闭 dm-verity + 兼容跳过"
+          - "关闭 swap + 关闭 dm-verity + 兼容跳过"
       use_kpm:
         description: "KPM 功能（仅SukiSU-Nova支持，开启未修补）"
         type: boolean
@@ -202,6 +216,9 @@ jobs:
       use_zram: ${{ inputs.use_zram }}
       use_bbg: ${{ inputs.use_bbg }}
       use_net_enhance: ${{ inputs.use_net_enhance }}
+      cancel_swap: ${{ contains(inputs.boot_patches, 'swap') }}
+      disable_verity: ${{ contains(inputs.boot_patches, 'dm-verity') }}
+      skip_incompatible: ${{ contains(inputs.boot_patches, '兼容') }}
       use_kpm: ${{ inputs.use_kpm }}
       use_rekernel: ${{ inputs.use_rekernel }}
       use_nomount: ${{ inputs.use_nomount }}
@@ -230,6 +247,9 @@ jobs:
       use_zram: ${{ inputs.use_zram }}
       use_bbg: ${{ inputs.use_bbg }}
       use_net_enhance: ${{ inputs.use_net_enhance }}
+      cancel_swap: ${{ contains(inputs.boot_patches, 'swap') }}
+      disable_verity: ${{ contains(inputs.boot_patches, 'dm-verity') }}
+      skip_incompatible: ${{ contains(inputs.boot_patches, '兼容') }}
       use_kpm: ${{ inputs.use_kpm }}
       use_rekernel: ${{ inputs.use_rekernel }}
       use_nomount: ${{ inputs.use_nomount }}
@@ -258,6 +278,9 @@ jobs:
       use_zram: ${{ inputs.use_zram }}
       use_bbg: ${{ inputs.use_bbg }}
       use_net_enhance: ${{ inputs.use_net_enhance }}
+      cancel_swap: ${{ contains(inputs.boot_patches, 'swap') }}
+      disable_verity: ${{ contains(inputs.boot_patches, 'dm-verity') }}
+      skip_incompatible: ${{ contains(inputs.boot_patches, '兼容') }}
       use_kpm: ${{ inputs.use_kpm }}
       use_rekernel: ${{ inputs.use_rekernel }}
       use_nomount: ${{ inputs.use_nomount }}
@@ -286,6 +309,9 @@ jobs:
       use_zram: ${{ inputs.use_zram }}
       use_bbg: ${{ inputs.use_bbg }}
       use_net_enhance: ${{ inputs.use_net_enhance }}
+      cancel_swap: ${{ contains(inputs.boot_patches, 'swap') }}
+      disable_verity: ${{ contains(inputs.boot_patches, 'dm-verity') }}
+      skip_incompatible: ${{ contains(inputs.boot_patches, '兼容') }}
       use_kpm: ${{ inputs.use_kpm }}
       use_rekernel: ${{ inputs.use_rekernel }}
       use_nomount: ${{ inputs.use_nomount }}
@@ -314,6 +340,9 @@ jobs:
       use_zram: ${{ inputs.use_zram }}
       use_bbg: ${{ inputs.use_bbg }}
       use_net_enhance: ${{ inputs.use_net_enhance }}
+      cancel_swap: ${{ contains(inputs.boot_patches, 'swap') }}
+      disable_verity: ${{ contains(inputs.boot_patches, 'dm-verity') }}
+      skip_incompatible: ${{ contains(inputs.boot_patches, '兼容') }}
       use_kpm: ${{ inputs.use_kpm }}
       use_rekernel: ${{ inputs.use_rekernel }}
       use_nomount: ${{ inputs.use_nomount }}
@@ -342,6 +371,9 @@ jobs:
       use_zram: ${{ inputs.use_zram }}
       use_bbg: ${{ inputs.use_bbg }}
       use_net_enhance: ${{ inputs.use_net_enhance }}
+      cancel_swap: ${{ contains(inputs.boot_patches, 'swap') }}
+      disable_verity: ${{ contains(inputs.boot_patches, 'dm-verity') }}
+      skip_incompatible: ${{ contains(inputs.boot_patches, '兼容') }}
       use_kpm: ${{ inputs.use_kpm }}
       use_rekernel: ${{ inputs.use_rekernel }}
       use_nomount: ${{ inputs.use_nomount }}
@@ -370,6 +402,9 @@ jobs:
       use_zram: ${{ inputs.use_zram }}
       use_bbg: ${{ inputs.use_bbg }}
       use_net_enhance: ${{ inputs.use_net_enhance }}
+      cancel_swap: ${{ contains(inputs.boot_patches, 'swap') }}
+      disable_verity: ${{ contains(inputs.boot_patches, 'dm-verity') }}
+      skip_incompatible: ${{ contains(inputs.boot_patches, '兼容') }}
       use_kpm: ${{ inputs.use_kpm }}
       use_rekernel: ${{ inputs.use_rekernel }}
       use_nomount: ${{ inputs.use_nomount }}
@@ -398,6 +433,9 @@ jobs:
       use_zram: ${{ inputs.use_zram }}
       use_bbg: ${{ inputs.use_bbg }}
       use_net_enhance: ${{ inputs.use_net_enhance }}
+      cancel_swap: ${{ contains(inputs.boot_patches, 'swap') }}
+      disable_verity: ${{ contains(inputs.boot_patches, 'dm-verity') }}
+      skip_incompatible: ${{ contains(inputs.boot_patches, '兼容') }}
       use_kpm: ${{ inputs.use_kpm }}
       use_rekernel: ${{ inputs.use_rekernel }}
       use_nomount: ${{ inputs.use_nomount }}
